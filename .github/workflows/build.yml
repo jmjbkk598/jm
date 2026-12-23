@@ -1,0 +1,91 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: write source
+        run: |
+          cat > StartDagger.csproj <<'END'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <TargetFramework>net9.0</TargetFramework>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="Lib.Harmony" Version="2.4.2" ExcludeAssets="runtime" />
+            </ItemGroup>
+          </Project>
+          END
+          cat > Mod.cs <<'END'
+          using System;
+          using System.Linq;
+          using System.Reflection;
+          using HarmonyLib;
+
+          [HarmonyPatch]
+          public static class AddDaggerPatch
+          {
+              const int Upgrades = 0; // 6 = 无暇匕首，0 = 基础版
+
+              static MethodBase TargetMethod() => AccessTools.Method(
+                  "MegaCrit.Sts2.Core.Entities.Players.Player:PopulateStartingDeck");
+
+              static void Postfix(object __instance)
+              {
+                  var dagger = AccessTools.TypeByName("MegaCrit.Sts2.Core.Models.Cards.DingyDagger");
+                  var db = AccessTools.TypeByName("MegaCrit.Sts2.Core.Models.ModelDb");
+                  var canonical = AccessTools.Method(db, "Card", Type.EmptyTypes, new[] { dagger })
+                      .Invoke(null, null);
+                  var card = AccessTools.Method(canonical.GetType(), "ToMutable", Type.EmptyTypes)
+                      .Invoke(canonical, null);
+
+                  AccessTools.Property(card.GetType(), "FloorAddedToDeck").SetValue(card, 1);
+                  for (int i = 0; i < Upgrades; i++)
+                  {
+                      Call(card, "UpgradeInternal");
+                      Call(card, "FinalizeUpgradeInternal");
+                  }
+
+                  var deck = AccessTools.Property(__instance.GetType(), "Deck").GetValue(__instance);
+                  Call(deck, "AddInternal", card);
+              }
+
+              // 按方法名调用，没给的参数用默认值
+              static void Call(object target, string name, params object[] args)
+              {
+                  var method = AccessTools.GetDeclaredMethods(target.GetType())
+                      .Concat(target.GetType().GetMethods())
+                      .First(m => m.Name == name);
+                  var all = method.GetParameters()
+                      .Select((p, i) => i < args.Length ? args[i] : p.DefaultValue)
+                      .ToArray();
+                  method.Invoke(target, all);
+              }
+          }
+          END
+          cat > StartDagger.json <<'END'
+          {
+            "id": "StartDagger",
+            "name": "开局匕首",
+            "author": "me",
+            "description": "任何角色开局获得一张基础版匕首",
+            "version": "1.0.0",
+            "min_game_version": "0.113.0",
+            "has_pck": false,
+            "has_dll": true,
+            "dependencies": [],
+            "affects_gameplay": true
+          }
+          END
+      - name: build
+        run: |
+          dotnet build StartDagger.csproj -c Release -o out
+          mkdir dist
+          cp out/StartDagger.dll StartDagger.json dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StartDagger
+          path: dist
